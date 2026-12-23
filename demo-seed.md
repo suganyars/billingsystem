@@ -1,54 +1,78 @@
 use Carbon\CarbonImmutable;
 
+$tz = config('app.timezone');
+$switchTime = [9, 35];     // Delta Mart's Basic to Pro change on the 15th of last month
+$eventTime = [9, 30];      // time of day of each seeded usage event
+
 $m = 1;
 DB::table('merchants')->updateOrInsert(['id' => $m], ['name' => 'Acme Corp']);
-$tok = Str::random(32);
-DB::table('api_keys')->insert(['merchant_id' => $m, 'key_hash' => hash('sha256', $tok)]);
-$tok;
+$tok = 'merchant123';
+DB::table('api_keys')->updateOrInsert(['key_hash' => hash('sha256', $tok)], ['merchant_id' => $m]);
 
-$basic = App\Models\Plan::create(['merchant_id' => $m, 'name' => 'Basic', 'base_price' => 1000, 'included_units' => 10000, 'overage_rate' => 0.10]);
-$pro = App\Models\Plan::create(['merchant_id' => $m, 'name' => 'Pro', 'base_price' => 3000, 'included_units' => 50000, 'overage_rate' => 0.08]);
+$basic = App\Models\Plan::firstOrCreate(['merchant_id' => $m, 'name' => 'Basic'], ['base_price' => 100, 'included_units' => 100, 'overage_rate' => 0.10]);
+$pro = App\Models\Plan::firstOrCreate(['merchant_id' => $m, 'name' => 'Pro'], ['base_price' => 200, 'included_units' => 200, 'overage_rate' => 0.08]);
 
-$today = CarbonImmutable::today();
-$prevStart = $today->startOfMonth()->subMonthNoOverflow();
+$today = CarbonImmutable::today($tz);
 $thisStart = $today->startOfMonth();
+$prevStart = $thisStart->subMonthNoOverflow();
 
 $customers = [
-    'Beta Retail Pvt Ltd' => ['cur' => 3000, 'prev' => 3000, 'plan' => $pro],
-    'Craft Foods Co.'     => ['cur' => 1000, 'prev' => 1000, 'plan' => $basic],
-    'Nova Traders'        => ['cur' => 400,  'prev' => 1000, 'plan' => $basic],
-    'Delta Mart'          => ['cur' => 2500, 'prev' => 2000, 'plan' => $pro],
+    'Beta Retail Pvt Ltd' => ['prev' => 8, 'plan' => $basic],
+    'Craft Foods Co.'     => ['prev' => 3, 'plan' => $basic],
+    'Nova Traders'        => ['prev' => 4, 'plan' => $basic],
+    'Delta Mart'          => ['prev' => 5, 'plan' => $pro],
 ];
 
 $ids = [];
-$subs = [];
 
 foreach ($customers as $name => $cfg) {
+    $plan = $cfg['plan'];
     $c = DB::table('customers')->insertGetId(['merchant_id' => $m, 'name' => $name, 'created_at' => now(), 'updated_at' => now()]);
     $sub = DB::table('subscriptions')->insertGetId(['customer_id' => $c, 'starts_on' => $prevStart->toDateString(), 'created_at' => now(), 'updated_at' => now()]);
-    $plan = $cfg['plan'];
     $seg = ['subscription_id' => $sub, 'created_at' => now(), 'updated_at' => now()];
 
     if ($name === 'Delta Mart') {
-        DB::table('subscription_segments')->insert($seg + ['plan_id' => $basic->id, 'starts_on' => $prevStart->toDateString(), 'ends_on' => $prevStart->addDays(13)->toDateString(), 'base_price' => 1000, 'included_units' => 10000, 'overage_rate' => 0.10]);
-        DB::table('subscription_segments')->insert($seg + ['plan_id' => $pro->id, 'starts_on' => $prevStart->addDays(14)->toDateString(), 'base_price' => 3000, 'included_units' => 50000, 'overage_rate' => 0.08]);
+        $switch = $prevStart->addDays(14)->setTime(...$switchTime);
+        DB::table('subscription_segments')->insert($seg + [
+            'plan_id' => $basic->id,
+            'starts_on' => $prevStart->toDateString(), 'starts_at' => $prevStart->toDateTimeString(),
+            'ends_on' => $switch->toDateString(), 'ends_at' => $switch->toDateTimeString(),
+            'base_price' => $basic->base_price, 'included_units' => $basic->included_units, 'overage_rate' => $basic->overage_rate,
+        ]);
+        DB::table('subscription_segments')->insert($seg + [
+            'plan_id' => $pro->id,
+            'starts_on' => $switch->toDateString(), 'starts_at' => $switch->toDateTimeString(),
+            'base_price' => $pro->base_price, 'included_units' => $pro->included_units, 'overage_rate' => $pro->overage_rate,
+        ]);
     } else {
-        DB::table('subscription_segments')->insert($seg + ['plan_id' => $plan->id, 'starts_on' => $prevStart->toDateString(), 'base_price' => $plan->base_price, 'included_units' => $plan->included_units, 'overage_rate' => $plan->overage_rate]);
+        DB::table('subscription_segments')->insert($seg + [
+            'plan_id' => $plan->id,
+            'starts_on' => $prevStart->toDateString(), 'starts_at' => $prevStart->toDateTimeString(),
+            'base_price' => $plan->base_price, 'included_units' => $plan->included_units, 'overage_rate' => $plan->overage_rate,
+        ]);
     }
 
+    // Last month only: from the 1st to the last day, nothing for this month
     $events = [];
-    for ($d = $prevStart; $d < $today; $d = $d->addDay()) {
-        $base = $d >= $thisStart ? $cfg['cur'] : $cfg['prev'];
-        $events[] = ['merchant_id' => $m, 'customer_id' => $c, 'idempotency_key' => "seed-$c-".$d->toDateString(), 'units' => $base + ($d->day % 5) * 10, 'usage_date' => $d->toDateString()];
+    for ($d = $prevStart; $d < $thisStart; $d = $d->addDay()) {
+        $events[] = [
+            'merchant_id' => $m,
+            'customer_id' => $c,
+            'idempotency_key' => "seed-$c-" . $d->toDateString(),
+            'units' => $cfg['prev'],
+            'usage_date' => $d->toDateString(),
+            'created_at' => $d->setTime(...$eventTime)->toDateTimeString(),
+        ];
     }
     DB::table('usage_events')->insertOrIgnore($events);
 
     $ids[] = $c;
-    $subs[] = $sub;
 }
 
-(new App\Jobs\AggregateUsage($ids, $prevStart->toDateString(), $today->subDay()->toDateString()))->handle();
-
-App\Jobs\GenerateInvoices::dispatchSync($subs, $prevStart->toDateString());
+// Daily totals for last month, so the dashboard can compare against it
+(new App\Jobs\AggregateUsage($ids, $prevStart->toDateString(), $thisStart->subDay()->toDateString()))->handle();
 
 Cache::forget("dashboard:v2:$m");
+
+DB::table('customers')->where('merchant_id', $m)->get(['id', 'name']);
+DB::table('plans')->get(['id', 'name']);
