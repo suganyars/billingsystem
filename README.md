@@ -220,4 +220,5 @@ Built with Claude (claude.ai). The exact prompts are in `/prompts`.
 I reviewed and ran the generated code, and fixed problems found while testing, such as the
 PDF path not being saved and an incorrect plan name on a PDF.#   B i l l i n g - s y s t e m  
  #   B i l l i n g - s y s t e m  
+ #   b i l l i n g s y s t e m  
  
